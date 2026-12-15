@@ -71,7 +71,8 @@ def test_balances_and_ledger(book):
 
 def test_dry_run_gross_vat_split(book):
     r = book.create_draft("2026-08-21", "Juna Tampere–Turku", voucher_type="kululasku", lines=[
-        {"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5},
+        {"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5,
+         "fully_deductible": True},
         {"account": 2961, "credit": 30.30},
     ], dry_run=True)
     rows = {l["account"]: l for l in r["lines"]}
@@ -122,7 +123,8 @@ def test_validation(book):
     with pytest.raises(KitsasError, match="does not exist"):
         book.create_draft("2026-02-01", "x", [{"account": 7641, "debit": 10}, {"account": 1910, "credit": 10}])
     with pytest.raises(KitsasError, match="needs vat_percent"):
-        book.create_draft("2026-02-01", "x", [{"account": 7640, "debit": 10, "vat_code": 21},
+        book.create_draft("2026-02-01", "x", [{"account": 7640, "debit": 10, "vat_code": 21,
+                                               "fully_deductible": True},
                                               {"account": 1910, "credit": 10}])
 
 
@@ -150,7 +152,8 @@ def test_refuses_when_app_open(book):
 
 def test_vat_summary(book):
     book.create_draft("2026-08-21", "Juna", dry_run=False, voucher_type="meno", lines=[
-        {"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5},
+        {"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5,
+         "fully_deductible": True},
         {"account": 1910, "credit": 30.30}])
     s = book.vat_summary("2026-08-01", "2026-08-31", include_drafts=True)
     assert s["deductible_vat"] == 3.60 and s["vat_payable"] == -3.60
@@ -159,7 +162,8 @@ def test_vat_summary(book):
 
 def test_exact_vat_amount_from_receipt(book):
     r = book.create_draft("2026-08-20", "HSL", voucher_type="meno", lines=[
-        {"account": 7640, "gross": 9.00, "side": "debit", "vat_code": 21, "vat_percent": 13.5, "vat_amount": 1.08},
+        {"account": 7640, "gross": 9.00, "side": "debit", "vat_code": 21, "vat_percent": 13.5,
+         "vat_amount": 1.08, "fully_deductible": True},
         {"account": 1910, "credit": 9.00}])
     rows = {l["account"]: l for l in r["lines"]}
     assert rows[7640]["debit"] == 7.92 and rows[1763]["debit"] == 1.08

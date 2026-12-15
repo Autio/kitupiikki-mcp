@@ -499,15 +499,40 @@ class KitsasBook:
             code = int(ln.get("vat_code") or 0)
             pct = ln.get("vat_percent")
             pct_d = Decimal(str(pct)) if pct not in (None, "") else None
+            fully = ln.get("fully_deductible") or False
+            if not isinstance(fully, bool):
+                raise KitsasError(f"Line {i}: fully_deductible must be true or false")
             desc = str(ln.get("description") or "")
             line_date = _date(ln.get("date") or day)
             if acc.type in ("AL", "BL") and code:
                 raise KitsasError(f"Line {i}: do not book VAT lines by hand; use vat_code on the net line")
+            purchase = (Alv.OSTOT_NETTO, Alv.YHTEISOHANKINNAT_PALVELUT, Alv.MAAHANTUONTI_PALVELUT)
+            if fully:
+                if code not in purchase:
+                    raise KitsasError(f"Line {i}: fully_deductible needs vat_code 21, 25 or 29")
+                if acc.type != "D":
+                    raise KitsasError(f"Line {i}: fully_deductible needs an expense account (type D), "
+                                      f"not {acc.number} ({acc.type})")
+                if code != Alv.OSTOT_NETTO:
+                    # 25 and 29 carry no VAT on the invoice, so gross would equal net.
+                    if gross is not None:
+                        raise KitsasError(f"Line {i}: fully_deductible books the net amount; give debit, not gross")
+                    if not debit or credit:
+                        raise KitsasError(f"Line {i}: fully_deductible needs a debit net amount")
+                if pct_d is None:
+                    raise KitsasError(f"Line {i}: vat_code {code} needs vat_percent (e.g. 25.5)")
+                if not pct_d.is_finite() or not 0 < pct_d <= 100:
+                    raise KitsasError(f"Line {i}: vat_percent must be positive and at most 100")
+            elif code in purchase:
+                raise KitsasError(f"Line {i}: vat_code {code} needs fully_deductible=true")
             if code in (Alv.OSTOT_NETTO, Alv.MYYNNIT_NETTO) and pct_d is None:
                 raise KitsasError(f"Line {i}: vat_code {code} needs vat_percent (e.g. 25.5, 13.5, 10)")
-            if code and code not in (Alv.ALV0, Alv.OSTOT_NETTO, Alv.MYYNNIT_NETTO, Alv.EIALV):
-                raise KitsasError(f"Line {i}: vat_code {code} is not supported for drafts yet "
-                                  "(supported: 0, 19, 21, 11)")
+            supported = {Alv.ALV0, Alv.MYYNNIT_NETTO, Alv.EIALV}
+            if fully:
+                supported |= set(purchase)
+            if code and code not in supported:
+                raise KitsasError(f"Line {i}: vat_code {code} is not supported for drafts "
+                                  "(supported: 0, 11, 19; 21, 25 and 29 with fully_deductible=true)")
             sub = VientiTyyppi.KIRJAUS if code or acc.type.startswith(("C", "D")) else VientiTyyppi.VASTAKIRJAUS
             if base == VientiTyyppi.SIIRTO:   # Kitsas stores transfers as plain 400 on every row
                 sub = 0
@@ -528,7 +553,7 @@ class KitsasBook:
             else:
                 net = debit or credit
                 vat = 0
-                if code in (Alv.OSTOT_NETTO, Alv.MYYNNIT_NETTO):
+                if code in (Alv.OSTOT_NETTO, Alv.MYYNNIT_NETTO) or fully:
                     vat = int((Decimal(net) * pct_d / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
             row = {"tili": acc.number, "debet": debit, "kredit": credit, "selite": desc, "pvm": line_date,
                    "alvkoodi": code, "alvprosentti": float(pct_d) if (code and pct_d is not None) else None,
@@ -539,13 +564,26 @@ class KitsasBook:
                     if not vat_recv:
                         raise KitsasError("No VAT receivable account (type AL) in the chart of accounts")
                     vat_acc, vat_code = vat_recv, Alv.OSTOT_NETTO + Alv.ALVVAHENNYS
+                elif fully:
+                    if not vat_recv:
+                        raise KitsasError("No VAT receivable account (type AL) in the chart of accounts")
+                    if not vat_pay:
+                        raise KitsasError("No VAT payable account (type BL) in the chart of accounts")
+                    helper_type = base + VientiTyyppi.ALVKIRJAUS if base else 0
+                    rows.append({"tili": vat_recv.number, "debet": vat, "kredit": 0, "selite": desc,
+                                 "pvm": line_date, "alvkoodi": code + Alv.ALVVAHENNYS,
+                                 "alvprosentti": float(pct_d), "tyyppi": helper_type})
+                    rows.append({"tili": vat_pay.number, "debet": 0, "kredit": vat, "selite": desc,
+                                 "pvm": line_date, "alvkoodi": code + Alv.ALVKIRJAUS,
+                                 "alvprosentti": float(pct_d), "tyyppi": helper_type})
                 else:
                     if not vat_pay:
                         raise KitsasError("No VAT payable account (type BL) in the chart of accounts")
                     vat_acc, vat_code = vat_pay, Alv.MYYNNIT_NETTO + Alv.ALVKIRJAUS
-                rows.append({"tili": vat_acc.number, "debet": vat if debit else 0, "kredit": vat if credit else 0,
-                             "selite": desc, "pvm": line_date, "alvkoodi": vat_code,
-                             "alvprosentti": float(pct_d), "tyyppi": base + VientiTyyppi.ALVKIRJAUS if base else 0})
+                if code == Alv.OSTOT_NETTO or not fully:
+                    rows.append({"tili": vat_acc.number, "debet": vat if debit else 0, "kredit": vat if credit else 0,
+                                 "selite": desc, "pvm": line_date, "alvkoodi": vat_code,
+                                 "alvprosentti": float(pct_d), "tyyppi": base + VientiTyyppi.ALVKIRJAUS if base else 0})
             if acc.vat_code and not code and acc.type.startswith(("C", "D")):
                 warnings.append(f"Line {i}: account {acc.number} normally uses VAT code {acc.vat_code} "
                                 f"({acc.vat_percent} %); booked without VAT as requested.")

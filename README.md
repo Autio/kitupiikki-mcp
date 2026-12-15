@@ -51,11 +51,13 @@ Put `vat_code` and `vat_percent` on the net row and the server adds the VAT row 
 VAT receivable/payable account, exactly like Kitsas does. Or give the **gross** amount:
 
 ```json
-{"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5}
+{"account": 7640, "gross": 30.30, "side": "debit", "vat_code": 21, "vat_percent": 13.5, "fully_deductible": true}
 ```
 → 26.70 to 7640 + 3.60 to 1763 (deductible VAT). Add `"vat_amount": 3.60` to match a receipt to the cent.
 
-VAT codes: `0` no VAT · `21` deductible purchase · `11` taxable sale · `19` 0 % sale (e.g. services sold outside the EU).
+VAT codes: `0` no VAT · `21` domestic purchase · `25` EU service purchase · `29` imported service · `11` taxable sale · `19` 0 % sale (e.g. services sold outside the EU).
+
+Set `fully_deductible: true` explicitly for purchase codes 21, 25 and 29. For service purchases use a net debit. The draft includes both output and deductible VAT. Partial deductions are unsupported.
 
 ## Install
 
@@ -103,7 +105,7 @@ kitupiikki, GPL-3). The SQL mirrors `kitsas/sqlite/routes/tositeroute.cpp` and
 `saldotroute.cpp`; code tables are in `src/kitupiikki_mcp/codes.py` with source references.
 
 Ideas welcome: bank statement import (CAMT/CSV) as drafts, open-item (erä) matching,
-reverse-charge VAT codes, salary vouchers from palkka.fi, a proper upstream API in Kitsas.
+salary vouchers from palkka.fi, a proper upstream API in Kitsas.
 
 ## License
 
