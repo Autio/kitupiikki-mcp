@@ -25,7 +25,7 @@ project gives it an agent interface.
 | Nothing is lost | A full backup (SQLite backup API) is taken before the first write of every session. |
 | Everything is traceable | Every write is logged to `audit-log.jsonl` and to Kitsas's own voucher history (`Tositeloki`). |
 | No collisions with the app | Writes are refused while another process (the Kitsas app) holds the file open. Close Kitsas first. |
-| Books stay consistent | Vouchers must balance to the cent; accounts must exist; the date must be in an open fiscal period; VAT rows are generated, never typed by hand; posted vouchers cannot be changed or deleted. |
+| Books stay consistent | Vouchers must balance to the cent; accounts must exist; the voucher date and every row date must be in open periods; VAT rows are generated, never typed by hand; posted vouchers cannot be changed or deleted. |
 | Known schema only | Writes are enabled only for database version 24 (current Kitsas). Reads work regardless. |
 
 ## Tools
