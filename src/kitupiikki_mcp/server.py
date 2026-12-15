@@ -25,6 +25,9 @@ Rules:
   VAT row itself. Finnish rates 2026: 25.5 (general), 13.5 (food, transport, accommodation,
   books, medicines), 10 (some items), 0. Services sold outside the EU: vat_code 19.
 - With {gross, side, vat_code, vat_percent} the server splits gross into net + VAT.
+- Every supported purchase code needs fully_deductible=true: 21 domestic, 25 EU service,
+  29 imported service. Put the net debit on an expense line (21 also accepts gross).
+  The server adds the deductible VAT rows; 25 and 29 also add the output VAT row.
 - Amounts are euros with two decimals; one voucher must balance exactly.
 """
 
@@ -55,8 +58,14 @@ class Line(BaseModel):
     credit: float | None = Field(None, description="Credit amount in euros (net if vat_code given)")
     gross: float | None = Field(None, description="Alternative: gross amount incl. VAT; requires side")
     side: Literal["debit", "credit"] | None = Field(None, description="Side for a gross amount")
-    vat_code: int | None = Field(None, description="0 none, 21 deductible purchase, 11 taxable sale, 19 zero-rated sale")
+    vat_code: int | None = Field(
+        None, description="0 none, 11 taxable sale, 19 zero-rated sale, 21 domestic purchase, "
+                          "25 EU service purchase or 29 imported service "
+                          "(21, 25 and 29 need fully_deductible)")
     vat_percent: float | None = Field(None, description="VAT rate, e.g. 25.5 or 13.5")
+    fully_deductible: bool | None = Field(
+        None, description="Book a fully deductible purchase: vat_code 21, 25 or 29, "
+                          "net debit on an expense account (21 also accepts gross)")
     vat_amount: float | None = Field(None, description="Exact VAT from the receipt when using gross (optional)")
     description: str | None = Field(None, description="Row text (selite)")
     date: str | None = Field(None, description="Row date YYYY-MM-DD if different from voucher date")
