@@ -175,7 +175,7 @@ class KitsasBook:
         if self._backed_up:
             return None
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         target = self.backup_dir / f"{self.path.stem}-{stamp}.kitsas"
         dst = sqlite3.connect(str(target))
         try:
@@ -557,20 +557,22 @@ class KitsasBook:
                               f"counter line be the gross amount.")
         return rows, warnings
 
-    def _check_date(self, day: dt.date) -> list[str]:
-        p = self.period_for(day)
-        if not p:
-            raise KitsasError(f"No fiscal period covers {day}. Create the period in Kitsas first "
-                              f"(Asetukset → Tilikaudet).")
-        if p["locked"]:
-            raise KitsasError(f"The fiscal period {p['start']}–{p['end']} is closed/locked.")
-        warns = []
+    def _check_date(self, day: dt.date, line_dates: Iterable[dt.date] = ()) -> list[str]:
+        """Validate the voucher date and line date overrides against periods and filed VAT."""
+        periods = self.periods()
         with self._ro() as con:
             last_vat = con.execute("SELECT MAX(pvm) FROM Tosite WHERE tyyppi=9100 AND tila>=100").fetchone()[0]
-        if last_vat and day.isoformat() <= last_vat:
-            warns.append(f"VAT has already been reported up to {last_vat}; Kitsas will not let you post "
-                         f"this date without reopening that VAT period.")
-        return warns
+        for d in sorted({day, *line_dates}):
+            p = next((p for p in periods if p["start"] <= d.isoformat() <= p["end"]), None)
+            if not p:
+                raise KitsasError(f"No fiscal period covers {d}. Create the period in Kitsas first "
+                                  f"(Asetukset → Tilikaudet).")
+            if p["locked"]:
+                raise KitsasError(f"The fiscal period {p['start']}–{p['end']} is closed/locked.")
+            if last_vat and d.isoformat() <= last_vat:
+                raise KitsasError(f"VAT has already been reported up to {last_vat}; {d} cannot be booked "
+                                  f"until that VAT period is reopened in Kitsas.")
+        return []
 
     def _partner_id(self, con: sqlite3.Connection, partner: Any) -> int | None:
         if partner in (None, ""):
@@ -590,20 +592,25 @@ class KitsasBook:
     def create_draft(self, date: Any, title: str, lines: list[dict], voucher_type: str = "muu",
                      partner: Any = None, note: str | None = None, attachments: Iterable[str] = (),
                      invoice_date: Any = None, due_date: Any = None, reference: str | None = None,
-                     dry_run: bool = False, allow_when_app_open: bool = False) -> dict:
+                     dry_run: bool = False, allow_when_app_open: bool = False,
+                     unique_attachment_names: bool = False) -> dict:
         day = _date(date)
         vt = TOSITETYYPIT.get(str(voucher_type).lower()) if not str(voucher_type).isdigit() else int(voucher_type)
         if vt is None:
             raise KitsasError(f"Unknown voucher_type '{voucher_type}'. Use one of: {', '.join(TOSITETYYPIT)}")
         if not title:
             raise KitsasError("title is required")
-        warnings = self._check_date(day)
         rows, w2 = self._prepare_lines(lines, day, vt)
-        warnings += w2
+        warnings = self._check_date(day, (r["pvm"] for r in rows)) + w2
         files = [Path(p).expanduser() for p in attachments]
         for f in files:
             if not f.is_file():
                 raise KitsasError(f"Attachment not found: {f}")
+        if unique_attachment_names:
+            names = [f.name for f in files]
+            dupes = sorted({n for n in names if names.count(n) > 1})
+            if dupes:
+                raise KitsasError(f"Duplicate attachment filename(s) in this voucher: {', '.join(dupes)}")
         preview = {
             "date": day.isoformat(), "title": title, "type": TOSITETYYPPI_NAMES.get(vt, vt),
             "lines": [{"account": r["tili"], "account_name": self.account(r["tili"]).name,
@@ -624,6 +631,15 @@ class KitsasBook:
                                           for r in rows],
         }
         with self._rw(allow_when_app_open) as con:
+            if unique_attachment_names and files:
+                names = [f.name for f in files]
+                marks = ",".join("?" * len(names))
+                taken = {r[0] for r in con.execute(
+                    "SELECT DISTINCT l.nimi FROM Liite l JOIN Tosite t ON l.tosite=t.id "
+                    f"WHERE t.tila >= 50 AND l.nimi IN ({marks})", names)}
+                if taken:
+                    raise KitsasError("Attachment filename(s) already used by a draft or posted voucher: "
+                                      f"{', '.join(sorted(taken))}")
             kid = self._partner_id(con, partner)
             cur = con.execute(
                 "INSERT INTO Tosite (pvm, tyyppi, tila, tunniste, otsikko, kumppani, sarja, laskupvm, erapvm, viite, json) "

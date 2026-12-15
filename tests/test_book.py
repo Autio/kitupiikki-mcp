@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,20 @@ def make_book(tmp_path: Path) -> Path:
 @pytest.fixture
 def book(tmp_path):
     return KitsasBook(make_book(tmp_path), backup_dir=tmp_path / "backups")
+
+
+def receipt(directory: Path, name: str, data: bytes = b"x") -> Path:
+    p = directory / name
+    p.write_bytes(data)
+    return p
+
+
+def add_vat_report(db: Path, pvm: str = "2026-06-30") -> None:
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO Tosite (pvm, tyyppi, tila, tunniste, otsikko, json) VALUES (?,?,?,?,?,?)",
+                (pvm, 9100, 100, 2, "ALV-ilmoitus", "{}"))
+    con.commit()
+    con.close()
 
 
 def test_info_and_accounts(book):
@@ -163,3 +178,116 @@ def test_exact_vat_amount_from_receipt(book):
         {"account": 1910, "credit": 9.00}])
     rows = {l["account"]: l for l in r["lines"]}
     assert rows[7640]["debit"] == 7.92 and rows[1763]["debit"] == 1.08
+
+
+def test_vat_filed_dates_are_blocked(book):
+    add_vat_report(book.path)
+    lines = [{"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}]
+    with pytest.raises(KitsasError, match="VAT has already been reported"):
+        book.create_draft("2026-06-30", "x", lines)
+    with pytest.raises(KitsasError, match="VAT has already been reported"):
+        book.create_draft("2026-09-01", "x", [
+            {"account": 7640, "debit": 10, "date": "2026-06-30"},
+            {"account": 1910, "credit": 10}])
+    assert book.list_vouchers(status="drafts") == []
+
+
+def test_locked_line_date_is_blocked(book):
+    with pytest.raises(KitsasError, match="closed"):
+        book.create_draft("2026-02-01", "x", [
+            {"account": 7640, "debit": 10, "date": "2025-12-31"},
+            {"account": 1910, "credit": 10}])
+    with pytest.raises(KitsasError, match="No fiscal period"):
+        book.create_draft("2026-02-01", "x", [
+            {"account": 7640, "debit": 10, "date": "2027-06-01"},
+            {"account": 1910, "credit": 10}])
+
+
+def test_duplicate_attachment_names_in_input_are_refused(book, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    a = receipt(one, "kuitti.pdf", b"1")
+    b = receipt(two, "kuitti.pdf", b"2")
+    with pytest.raises(KitsasError, match="Duplicate attachment filename"):
+        book.create_draft("2026-02-01", "x", [
+            {"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}],
+            attachments=[str(a), str(b)], unique_attachment_names=True)
+    assert book.list_vouchers(status="drafts") == []
+
+
+def test_attachment_name_taken_by_existing_draft_is_refused(book, tmp_path):
+    p = receipt(tmp_path, "kuitti.pdf")
+    lines = [{"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}]
+    book.create_draft("2026-02-01", "Eka", lines, attachments=[str(p)], unique_attachment_names=True)
+    with pytest.raises(KitsasError, match="already used"):
+        book.create_draft("2026-02-02", "Toka", lines, attachments=[str(p)], unique_attachment_names=True)
+    assert [v["title"] for v in book.list_vouchers(status="drafts")] == ["Eka"]
+
+
+def test_attachment_name_taken_by_posted_voucher_is_refused(book, tmp_path):
+    con = sqlite3.connect(book.path)
+    con.execute("INSERT INTO Liite (tosite, nimi, data, tyyppi, sha) VALUES (1,?,?,?,?)",
+                ("myynti.pdf", b"x", "application/pdf", "0" * 64))
+    con.commit()
+    con.close()
+    p = receipt(tmp_path, "myynti.pdf")
+    with pytest.raises(KitsasError, match="already used"):
+        book.create_draft("2026-02-01", "x", [
+            {"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}],
+            attachments=[str(p)], unique_attachment_names=True)
+
+
+def test_attachment_name_from_deleted_draft_can_be_reused(book, tmp_path):
+    p = receipt(tmp_path, "kuitti.pdf")
+    lines = [{"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}]
+    first = book.create_draft("2026-02-01", "Eka", lines, attachments=[str(p)], unique_attachment_names=True)
+    book.delete_draft(first["created_draft_id"])
+    second = book.create_draft("2026-02-02", "Toka", lines, attachments=[str(p)], unique_attachment_names=True)
+    assert second["created_draft_id"] != first["created_draft_id"]
+
+
+def test_duplicate_attachment_names_allowed_without_flag(book, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    a = receipt(one, "kuitti.pdf", b"1")
+    b = receipt(two, "kuitti.pdf", b"2")
+    r = book.create_draft("2026-02-01", "x", [
+        {"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}],
+        attachments=[str(a), str(b)])
+    assert [att["name"] for att in book.get_voucher(r["created_draft_id"])["attachments"]] == [
+        "kuitti.pdf", "kuitti.pdf"]
+
+
+def test_failed_attachment_insert_rolls_back(book, tmp_path, monkeypatch):
+    first = receipt(tmp_path, "a.pdf", b"a")
+    second = receipt(tmp_path, "b.pdf", b"b")
+    original = KitsasBook._insert_attachment
+    calls = 0
+
+    def insert(self, con, tosite_id, f):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("boom")
+        return original(self, con, tosite_id, f)
+
+    monkeypatch.setattr(KitsasBook, "_insert_attachment", insert)
+    with pytest.raises(RuntimeError, match="boom"):
+        book.create_draft("2026-02-01", "Rollback", [
+            {"account": 7640, "debit": 10}, {"account": 1910, "credit": 10}],
+            attachments=[str(first), str(second)])
+    con = sqlite3.connect(book.path)
+    assert con.execute("SELECT COUNT(*) FROM Tosite").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM Vienti").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM Liite").fetchone()[0] == 0
+    con.close()
+
+
+def test_backup_filenames_include_unique_microseconds(book, tmp_path):
+    first = book._backup()
+    time.sleep(0.001)
+    second = KitsasBook(book.path, backup_dir=tmp_path / "backups")._backup()
+    assert first != second
+    assert len(first.stem.rsplit("-", 1)[-1]) == 6
