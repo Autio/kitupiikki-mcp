@@ -10,7 +10,7 @@ readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.10"
 authors = [{ name = "Petri Autio" }]
-dependencies = ["mcp>=1.2"]
+dependencies = ["mcp>=1.2,<2"]
 keywords = ["kitsas", "kitupiikki", "kirjanpito", "bookkeeping", "mcp", "finland"]
 
 [project.optional-dependencies]
